@@ -1,23 +1,30 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_text_styles.dart';
 import '../../core/constants/route_names.dart';
 import '../../core/utils/validators.dart';
 import '../../providers/auth_provider.dart';
+import '../../data/repositories/lawyer_repository.dart';
 import '../shared/widgets/primary_button.dart';
 import '../shared/widgets/app_text_field.dart';
+import '../shared/widgets/otp_input.dart';
 import '../../core/utils/enums.dart';
 
-/// Step 1: Collect phone → send OTP → OtpScreen.
-/// Step 2: After OTP verified, collect full details → register → profileComplete.
-class LawyerRegisterScreen extends ConsumerStatefulWidget {
-  /// Passed back from OtpScreen when OTP is verified.
-  final String? verifiedPhone;
+/// Single-screen lawyer registration flow — no navigation hops.
+///
+/// Stage 1 (phone)   : enter phone number → Send OTP
+/// Stage 2 (otp)     : enter the 6-digit OTP → verified right here
+/// Stage 3 (details) : fill basic details + optional profile photo →
+///                     POST /lawyer/signup → profileComplete
+enum _Stage { phone, otp, details }
 
-  const LawyerRegisterScreen({super.key, this.verifiedPhone});
+class LawyerRegisterScreen extends ConsumerStatefulWidget {
+  const LawyerRegisterScreen({super.key});
 
   @override
   ConsumerState<LawyerRegisterScreen> createState() =>
@@ -25,37 +32,99 @@ class LawyerRegisterScreen extends ConsumerStatefulWidget {
 }
 
 class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
-  final _formKey    = GlobalKey<FormState>();
-  final _phoneCtrl  = TextEditingController();
-  final _nameCtrl   = TextEditingController();
+  final _lawyerRepo = LawyerRepository();
+
+  final _phoneFormKey   = GlobalKey<FormState>();
+  final _detailsFormKey = GlobalKey<FormState>();
+
+  final _phoneCtrl   = TextEditingController();
+  final _nameCtrl    = TextEditingController();
   final _addressCtrl = TextEditingController();
-  final _cityCtrl   = TextEditingController();
-  final _stateCtrl  = TextEditingController();
+  final _cityCtrl    = TextEditingController();
+  final _stateCtrl   = TextEditingController();
   final _pincodeCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
+  final _confirmPasswordCtrl = TextEditingController();
+  bool _obscurePassword = true;
+  bool _obscureConfirmPassword = true;
   String _gender = 'Male';
   DateTime? _dob;
 
-  bool get _otpVerified => widget.verifiedPhone != null;
+  // ── Profile photo state ───────────────────────────────────────────────────
+  File? _profilePhotoFile;
+  bool _isUploadingPhoto = false;
+  String? _uploadedPhotoUrl; // S3 URL after upload
 
-  @override
-  void initState() {
-    super.initState();
-    if (widget.verifiedPhone != null) {
-      _phoneCtrl.text = widget.verifiedPhone!;
-    }
-  }
+  _Stage _stage = _Stage.phone;
+  String _otpCode = '';
+  bool _verifying      = false;
+  String? _verifiedPhone;
 
   @override
   void dispose() {
     _nameCtrl.dispose(); _phoneCtrl.dispose(); _addressCtrl.dispose();
     _cityCtrl.dispose(); _stateCtrl.dispose(); _pincodeCtrl.dispose();
+    _passwordCtrl.dispose(); _confirmPasswordCtrl.dispose();
     super.dispose();
   }
 
-  // ── Step 1: send OTP ─────────────────────────────────────────────────────
+  // ── Profile photo picker & upload ─────────────────────────────────────────
+
+  Future<void> _pickAndUploadPhoto() async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 80,
+      maxWidth: 800,
+    );
+    if (picked == null) return;
+
+    setState(() {
+      _profilePhotoFile = File(picked.path);
+      _uploadedPhotoUrl = null;
+      _isUploadingPhoto = true;
+    });
+
+    try {
+      final fileName = picked.name.isNotEmpty
+          ? picked.name
+          : picked.path.split('/').last;
+      final ext = fileName.contains('.')
+          ? fileName.split('.').last.toLowerCase()
+          : 'jpg';
+      final contentType = (ext == 'png') ? 'image/png' : 'image/jpeg';
+
+      final url = await _lawyerRepo.uploadDocument(
+        fileName: fileName,
+        filePath: picked.path,
+        contentType: contentType,
+        folder: 'lawyer-profile-photos',
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _uploadedPhotoUrl = url;
+        _isUploadingPhoto = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isUploadingPhoto = false;
+        _profilePhotoFile = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Photo upload failed: $e'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    }
+  }
+
+  // ── Stage 1: send OTP ─────────────────────────────────────────────────────
 
   Future<void> _sendOtp() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!_phoneFormKey.currentState!.validate()) return;
 
     await ref.read(authProvider.notifier).sendOtp(
       phone: _phoneCtrl.text.trim(),
@@ -63,32 +132,61 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
     );
 
     if (!mounted) return;
-
     final auth = ref.read(authProvider);
 
     if (auth.error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(auth.error!),
-          backgroundColor: AppColors.danger,
-        ),
+        SnackBar(content: Text(auth.error!), backgroundColor: AppColors.danger),
       );
       return;
     }
 
-    print("CODE SENT SUCCESS");
-    print("NAVIGATING TO OTP");
-
-    context.push(
-      RouteNames.otpVerify,
-      extra: {
-        'phone': _phoneCtrl.text.trim(),
-        'role': UserRole.lawyer.name,
-      },
-    );
+    setState(() {
+      _stage = auth.isLoggedIn ? _Stage.details : _Stage.otp;
+      if (auth.isLoggedIn) _verifiedPhone = _phoneCtrl.text.trim();
+    });
   }
 
-  // ── Step 2: register after OTP verified ──────────────────────────────────
+  // ── Stage 2: verify OTP ───────────────────────────────────────────────────
+
+  Future<void> _verifyOtp() async {
+    if (_otpCode.length < 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Enter the 6-digit OTP')));
+      return;
+    }
+
+    setState(() => _verifying = true);
+
+    final ok = await ref.read(authProvider.notifier).verifyOtp(_otpCode);
+    if (!mounted) return;
+
+    if (!ok) {
+      setState(() => _verifying = false);
+      final err = ref.read(authProvider).error ?? 'Invalid OTP';
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err), backgroundColor: AppColors.danger));
+      return;
+    }
+
+    setState(() {
+      _verifying = false;
+      _verifiedPhone = _phoneCtrl.text.trim();
+      _stage = _Stage.details;
+    });
+  }
+
+  Future<void> _resendOtp() async {
+    await ref.read(authProvider.notifier).sendOtp(
+      phone: _phoneCtrl.text.trim(),
+      role: UserRole.lawyer,
+    );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('OTP resent!')));
+  }
+
+  // ── Stage 3: submit details ───────────────────────────────────────────────
 
   Future<void> _pickDob() async {
     final picked = await showDatePicker(
@@ -101,22 +199,37 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
   }
 
   Future<void> _submit() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (!_detailsFormKey.currentState!.validate()) return;
     if (_dob == null) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Please select date of birth')));
       return;
     }
+    if (_isUploadingPhoto) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Please wait, photo is uploading...')));
+      return;
+    }
+    if (_uploadedPhotoUrl == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Profile photo is required. Please upload a photo.'),
+            backgroundColor: AppColors.danger,
+          ));
+      return;
+    }
 
     final ok = await ref.read(authProvider.notifier).registerLawyer(
       fullName: _nameCtrl.text.trim(),
-      phone: widget.verifiedPhone!,
+      phone: _verifiedPhone!,
       gender: _gender,
       dob: _dob!.toIso8601String().substring(0, 10),
       address: _addressCtrl.text.trim(),
       city: _cityCtrl.text.trim(),
       state_: _stateCtrl.text.trim(),
       pincode: _pincodeCtrl.text.trim(),
+      password: _passwordCtrl.text,
+      profilePhoto: _uploadedPhotoUrl, // ✅ null if not uploaded — skipped in API
     );
 
     if (!mounted) return;
@@ -126,6 +239,38 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
       final err = ref.read(authProvider).error ?? 'Registration failed';
       ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(err), backgroundColor: AppColors.danger));
+    }
+  }
+
+  // ── Back navigation ───────────────────────────────────────────────────────
+
+  void _handleBack() {
+    switch (_stage) {
+      case _Stage.phone:
+        context.pop();
+        break;
+      case _Stage.otp:
+        setState(() => _stage = _Stage.phone);
+        break;
+      case _Stage.details:
+        setState(() => _stage = _Stage.otp);
+        break;
+    }
+  }
+
+  String get _headerTitle {
+    switch (_stage) {
+      case _Stage.phone:   return 'Lawyer Registration';
+      case _Stage.otp:     return 'Verify Phone';
+      case _Stage.details: return 'Complete Profile';
+    }
+  }
+
+  String get _headerSubtitle {
+    switch (_stage) {
+      case _Stage.phone:   return 'Step 1 of 3 — Verify phone';
+      case _Stage.otp:     return 'Enter the OTP sent to your number';
+      case _Stage.details: return 'Basic personal details';
     }
   }
 
@@ -143,20 +288,16 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
               padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
               child: Row(children: [
                 GestureDetector(
-                  onTap: () => context.pop(),
+                  onTap: _handleBack,
                   child: const Icon(Icons.arrow_back_ios_rounded,
                       color: AppColors.white, size: 20),
                 ),
                 const SizedBox(width: 16),
                 Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text(
-                    _otpVerified ? 'Complete Profile' : 'Lawyer Registration',
-                    style: AppTextStyles.heading2.copyWith(color: AppColors.white),
-                  ),
-                  Text(
-                    _otpVerified ? 'Basic personal details' : 'Step 1 of 3 — Verify phone',
-                    style: AppTextStyles.bodySmall.copyWith(color: AppColors.navyChip),
-                  ),
+                  Text(_headerTitle,
+                      style: AppTextStyles.heading2.copyWith(color: AppColors.white)),
+                  Text(_headerSubtitle,
+                      style: AppTextStyles.bodySmall.copyWith(color: AppColors.navyChip)),
                 ]),
               ]),
             ),
@@ -169,10 +310,7 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
               ),
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
-                child: Form(
-                  key: _formKey,
-                  child: _otpVerified ? _detailsForm(isBusy) : _phoneForm(isBusy),
-                ),
+                child: _buildStageContent(isBusy),
               ),
             ),
           ),
@@ -181,7 +319,17 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
     );
   }
 
-  // ── Phone form (Step 1) ───────────────────────────────────────────────────
+  Widget _buildStageContent(bool isBusy) {
+    if (_stage == _Stage.phone) {
+      return Form(key: _phoneFormKey, child: _phoneForm(isBusy));
+    } else if (_stage == _Stage.otp) {
+      return _otpStage(isBusy);
+    } else {
+      return Form(key: _detailsFormKey, child: _detailsForm(isBusy));
+    }
+  }
+
+  // ── Stage 1 UI ────────────────────────────────────────────────────────────
 
   Widget _phoneForm(bool isBusy) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -224,11 +372,56 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
     ],
   );
 
-  // ── Details form (Step 2) ─────────────────────────────────────────────────
+  // ── Stage 2 UI ────────────────────────────────────────────────────────────
+
+  Widget _otpStage(bool isBusy) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SizedBox(height: 8),
+      Text('Verify your number', style: AppTextStyles.heading3),
+      const SizedBox(height: 4),
+      Row(children: [
+        Expanded(
+          child: Text(
+            'Enter the 6-digit code sent to +91 ${_phoneCtrl.text.trim()}',
+            style: AppTextStyles.bodySmall.copyWith(color: AppColors.slate500),
+          ),
+        ),
+        GestureDetector(
+          onTap: () => setState(() => _stage = _Stage.phone),
+          child: Text('Change',
+              style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.navyButton, fontWeight: FontWeight.w700)),
+        ),
+      ]),
+      const SizedBox(height: 28),
+      OtpInput(
+        onChanged: (otp) => setState(() => _otpCode = otp),
+        onCompleted: (otp) => setState(() => _otpCode = otp),
+      ),
+      const SizedBox(height: 28),
+      GoldButton(
+        label: _verifying ? 'Verifying...' : 'Verify & Continue',
+        onPressed: (_verifying || _otpCode.length < 6) ? null : _verifyOtp,
+      ),
+      const SizedBox(height: 16),
+      Center(
+        child: TextButton(
+          onPressed: isBusy ? null : _resendOtp,
+          child: Text('Resend OTP',
+              style: AppTextStyles.bodySmall.copyWith(
+                  color: AppColors.navyButton, fontWeight: FontWeight.w700)),
+        ),
+      ),
+    ],
+  );
+
+  // ── Stage 3 UI ────────────────────────────────────────────────────────────
 
   Widget _detailsForm(bool isBusy) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
+
       // Verified phone badge
       Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -241,12 +434,85 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
         child: Row(children: [
           const Icon(Icons.check_circle_rounded, color: AppColors.success, size: 18),
           const SizedBox(width: 10),
-          Text('+91 ${widget.verifiedPhone} verified',
+          Text('+91 $_verifiedPhone verified',
               style: AppTextStyles.bodySmall.copyWith(
                   color: AppColors.success, fontWeight: FontWeight.w600)),
         ]),
       ),
 
+      // ── Profile Photo Upload ──────────────────────────────────────────────
+      Text('Profile Photo', style: AppTextStyles.heading4),
+      const SizedBox(height: 4),
+      Text('Required — clients will see this on your profile',
+          style: AppTextStyles.bodySmall.copyWith(color: AppColors.slate500)),
+      const SizedBox(height: 12),
+      Center(
+        child: GestureDetector(
+          onTap: _isUploadingPhoto ? null : _pickAndUploadPhoto,
+          child: Stack(
+            children: [
+              CircleAvatar(
+                radius: 52,
+                backgroundColor: AppColors.slate100,
+                backgroundImage: _profilePhotoFile != null
+                    ? FileImage(_profilePhotoFile!)
+                    : null,
+                child: _profilePhotoFile == null
+                    ? const Icon(Icons.person_rounded,
+                    size: 48, color: AppColors.slate500)
+                    : null,
+              ),
+              // Upload / loading indicator badge
+              Positioned(
+                bottom: 0,
+                right: 0,
+                child: Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    color: _uploadedPhotoUrl != null
+                        ? AppColors.success
+                        : AppColors.navyButton,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppColors.white, width: 2),
+                  ),
+                  child: _isUploadingPhoto
+                      ? const Padding(
+                    padding: EdgeInsets.all(6),
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2, color: AppColors.white),
+                  )
+                      : Icon(
+                    _uploadedPhotoUrl != null
+                        ? Icons.check_rounded
+                        : Icons.camera_alt_rounded,
+                    size: 16,
+                    color: AppColors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Center(
+        child: Text(
+          _isUploadingPhoto
+              ? 'Uploading...'
+              : _uploadedPhotoUrl != null
+              ? 'Photo uploaded ✓'
+              : 'Tap to upload photo',
+          style: AppTextStyles.bodySmall.copyWith(
+            color: _uploadedPhotoUrl != null
+                ? AppColors.success
+                : AppColors.slate500,
+          ),
+        ),
+      ),
+      const SizedBox(height: 20),
+
+      // Full Name
       AppTextField(
         label: 'Full Name',
         controller: _nameCtrl,
@@ -256,7 +522,7 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
       ),
       const SizedBox(height: 14),
 
-      // Gender selector
+      // Gender
       Text('Gender', style: AppTextStyles.heading4),
       const SizedBox(height: 8),
       Row(children: ['Male', 'Female', 'Other'].map((g) => Expanded(
@@ -291,7 +557,8 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
             border: Border.all(color: AppColors.divider),
           ),
           child: Row(children: [
-            const Icon(Icons.calendar_today_rounded, size: 18, color: AppColors.slate500),
+            const Icon(Icons.calendar_today_rounded,
+                size: 18, color: AppColors.slate500),
             const SizedBox(width: 10),
             Text(
               _dob == null
@@ -346,11 +613,55 @@ class _LawyerRegisterScreenState extends ConsumerState<LawyerRegisterScreen> {
         ],
         validator: Validators.pincode,
       ),
+      const SizedBox(height: 14),
+
+      AppTextField(
+        label: 'Password',
+        controller: _passwordCtrl,
+        hint: 'At least 8 characters',
+        obscureText: _obscurePassword,
+        validator: Validators.password,
+        suffixIcon: IconButton(
+          icon: Icon(
+            _obscurePassword
+                ? Icons.visibility_off_rounded
+                : Icons.visibility_rounded,
+            color: AppColors.slate500,
+            size: 20,
+          ),
+          onPressed: () =>
+              setState(() => _obscurePassword = !_obscurePassword),
+        ),
+      ),
+      const SizedBox(height: 14),
+
+      AppTextField(
+        label: 'Confirm Password',
+        controller: _confirmPasswordCtrl,
+        hint: 'Re-enter your password',
+        obscureText: _obscureConfirmPassword,
+        validator: Validators.confirmPassword(_passwordCtrl.text),
+        suffixIcon: IconButton(
+          icon: Icon(
+            _obscureConfirmPassword
+                ? Icons.visibility_off_rounded
+                : Icons.visibility_rounded,
+            color: AppColors.slate500,
+            size: 20,
+          ),
+          onPressed: () => setState(
+                  () => _obscureConfirmPassword = !_obscureConfirmPassword),
+        ),
+      ),
       const SizedBox(height: 28),
 
       GoldButton(
-        label: isBusy ? 'Registering...' : 'Continue to Step 2',
-        onPressed: isBusy ? null : _submit,
+        label: isBusy
+            ? 'Registering...'
+            : _isUploadingPhoto
+            ? 'Uploading photo...'
+            : 'Continue to Step 2',
+        onPressed: (isBusy || _isUploadingPhoto) ? null : _submit,
       ),
       const SizedBox(height: 20),
     ],

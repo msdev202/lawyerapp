@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../core/utils/enums.dart';
+import '../core/Services/api_client.dart';
 import '../data/models/user_model.dart';
 import '../data/repositories/auth_repository.dart';
 
@@ -49,17 +50,41 @@ class AuthNotifier extends StateNotifier<AuthState> {
     _restoreSession();
   }
 
-  // ── Session restore on cold launch ─────────────────────────────────────────
+  // ── Session restore ────────────────────────────────────────────────────────
 
-  /// Called once on startup. If Firebase already has a signed-in user,
-  /// fetch their profile from AWS and restore the session.
   Future<void> _restoreSession() async {
     final firebaseUser = FirebaseAuth.instance.currentUser;
-    if (firebaseUser == null) return;
+
+    // Path 1: OTP-based session — Firebase still has the user.
+    if (firebaseUser != null) {
+      state = state.copyWith(isLoading: true);
+      try {
+        final profile = await _repo.fetchUserProfile(firebaseUser.uid);
+        if (profile != null) {
+          state = AuthState(
+            isLoading: false,
+            isLoggedIn: true,
+            role: profile.role,
+            user: profile,
+          );
+        } else {
+          await _repo.signOut();
+          state = const AuthState();
+        }
+      } catch (_) {
+        state = const AuthState();
+      }
+      return;
+    }
+
+    // Path 2: password-login session — no Firebase user, but we may have
+    // a stored backend session token from a previous phone+password login.
+    final storedUid = await _repo.storedSessionUid;
+    if (storedUid == null) return; // nothing to restore
 
     state = state.copyWith(isLoading: true);
     try {
-      final profile = await _repo.fetchUserProfile(firebaseUser.uid);
+      final profile = await _repo.fetchUserProfile(storedUid);
       if (profile != null) {
         state = AuthState(
           isLoading: false,
@@ -68,19 +93,19 @@ class AuthNotifier extends StateNotifier<AuthState> {
           user: profile,
         );
       } else {
-        // Firebase session exists but no AWS profile — treat as logged out
+        // Token present but profile lookup failed/empty — stale session.
         await _repo.signOut();
         state = const AuthState();
       }
     } catch (_) {
-      // Network error on restore — fail silently, let user log in manually
+      // Token expired/invalid (401/403) — drop it and require re-login.
+      await _repo.signOut();
       state = const AuthState();
     }
   }
 
-  // ── OTP Flow ───────────────────────────────────────────────────────────────
+  // ── OTP Flow (used for Lawyer login & both registrations) ─────────────────
 
-  /// Sends OTP to the given phone number.
   Future<void> sendOtp({
     required String phone,
     required UserRole role,
@@ -109,8 +134,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  /// Verifies the OTP entered by the user.
-  /// Returns true on success, false on failure.
   Future<bool> verifyOtp(String smsCode) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
@@ -127,11 +150,107 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  // ── Login (returning user) ─────────────────────────────────────────────────
+  // ── Client Login: POST /users/login (phone + password) ────────────────────
 
-  /// Called from OtpScreen when the user arrives via LoginScreen (not register).
-  /// Fetches the user's existing profile from AWS and sets session.
-  /// Returns true on success, false if no account found.
+  Future<void> loginClientWithPassword({
+    required String phone,
+    required String password,
+  }) async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      final profile = await _repo.loginClientWithPassword(
+        phone: phone,
+        password: password,
+      );
+
+      if (profile == null) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'Invalid phone number or password.',
+        );
+        return;
+      }
+
+      state = AuthState(
+        isLoading: false,
+        isLoggedIn: true,
+        role: UserRole.client,
+        user: profile,
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        error: _friendlyError(e.toString()),
+      );
+    }
+  }
+
+  // ── Lawyer Login: phone + password → AWS, no OTP ─────────────────────────
+
+  Future<void> loginLawyerWithPassword({
+    required String phone,
+    required String password,
+  }) async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      final profile = await _repo.loginLawyerWithPassword(
+        phone: phone,
+        password: password,
+      );
+
+      if (profile == null) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'Invalid phone number or password.',
+        );
+        return;
+      }
+
+      state = AuthState(
+        isLoading: false,
+        isLoggedIn: true,
+        role: UserRole.lawyer,
+        user: profile,
+      );
+    } on LawyerSubscriptionRequiredException catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        error: e.message,
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isLoading: false,
+        error: _friendlyError(e.toString()),
+      );
+    }
+  }
+
+  // ── Lawyer Login: Firebase OTP then AWS profile fetch ─────────────────────
+
+  Future<void> sendOtpForLogin({
+    required String phone,
+    required String password,
+    required UserRole role,
+  }) async {
+    state = state.copyWith(isLoading: true, clearError: true);
+    try {
+      await _repo.sendOtp(
+        phone: phone,
+        onCodeSent: (verificationId, resendToken) {
+          state = state.copyWith(isLoading: false, clearError: true);
+        },
+        onError: (error) {
+          state = state.copyWith(isLoading: false, error: error);
+        },
+        onAutoVerified: () async {
+          await loginAfterOtp(role: role);
+        },
+      );
+    } catch (e) {
+      state = state.copyWith(isLoading: false, error: e.toString());
+    }
+  }
+
   Future<bool> loginAfterOtp({required UserRole role}) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
@@ -147,7 +266,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
           isLoading: false,
           error: 'No account found for this number. Please register first.',
         );
-        // Sign out from Firebase so the user is back to a clean state
         await _repo.signOut();
         return false;
       }
@@ -176,16 +294,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String city,
     required String state_,
     required String pincode,
+    required String password,
     String? profilePhoto,
   }) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
       final uid = _repo.currentUid;
       if (uid == null) {
-        state = state.copyWith(
-          isLoading: false,
-          error: 'Session expired. Please verify OTP again.',
-        );
+        state = state.copyWith(isLoading: false, error: 'Session expired. Please verify OTP again.');
         return false;
       }
 
@@ -199,10 +315,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
         city: city,
         state: state_,
         pincode: pincode,
+        password: password,
         profilePhoto: profilePhoto,
       );
 
-      // Build a minimal UserModel for immediate use (full profile loads on next open)
       final userModel = UserModel(
         id: uid,
         name: fullName,
@@ -223,10 +339,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       );
       return true;
     } catch (e) {
-      state = state.copyWith(
-        isLoading: false,
-        error: _friendlyError(e.toString()),
-      );
+      state = state.copyWith(isLoading: false, error: _friendlyError(e.toString()));
       return false;
     }
   }
@@ -240,19 +353,17 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String state_,
     required String pincode,
     String? email,
+    String? password,
+    String? profilePhoto,
   }) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
       final uid = _repo.currentUid;
       if (uid == null) {
-        state = state.copyWith(
-          isLoading: false,
-          error: 'Session expired. Please verify OTP again.',
-        );
+        state = state.copyWith(isLoading: false, error: 'Session expired. Please verify OTP again.');
         return false;
       }
 
-      // POST to AWS — persists client data in DynamoDB
       await _repo.registerClient(
         firebaseUid: uid,
         name: name,
@@ -261,6 +372,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
         state: state_,
         pincode: pincode,
         email: email,
+        password: password,
+        profilePhoto: profilePhoto,
       );
 
       final userModel = UserModel(
@@ -284,10 +397,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       );
       return true;
     } catch (e) {
-      state = state.copyWith(
-        isLoading: false,
-        error: _friendlyError(e.toString()),
-      );
+      state = state.copyWith(isLoading: false, error: _friendlyError(e.toString()));
       return false;
     }
   }
@@ -296,11 +406,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   Future<void> logout() async {
     await _repo.signOut();
+    // Firebase ID token is ephemeral — no manual clear needed
     state = const AuthState();
   }
 
-  // Keep old name as alias so existing call-sites don't break
   Future<void> signOut() => logout();
+
+  // Exposes the persisted UID for screens that need it (e.g. LawyerPendingScreen)
+  Future<String?> get storedSessionUid => _repo.storedSessionUid;
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 

@@ -5,7 +5,13 @@ import '../../../core/theme/app_colors.dart';
 class OtpInput extends StatefulWidget {
   final int length;
   final void Function(String otp) onCompleted;
-  const OtpInput({super.key, this.length = 6, required this.onCompleted});
+  final void Function(String otp)? onChanged;
+  const OtpInput({
+    super.key,
+    this.length = 6,
+    required this.onCompleted,
+    this.onChanged,
+  });
 
   @override
   State<OtpInput> createState() => _OtpInputState();
@@ -34,6 +40,7 @@ class _OtpInputState extends State<OtpInput> {
       _nodes[index + 1].requestFocus();
     }
     final otp = _controllers.map((c) => c.text).join();
+    widget.onChanged?.call(otp);
     if (otp.length == widget.length) widget.onCompleted(otp);
   }
 

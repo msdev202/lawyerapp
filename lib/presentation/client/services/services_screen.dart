@@ -41,7 +41,7 @@ class ServicesScreen extends StatelessWidget {
             crossAxisCount: 2,
             crossAxisSpacing: 12,
             mainAxisSpacing: 12,
-            childAspectRatio: 1.25,
+            childAspectRatio: 1.0,
           ),
           itemBuilder: (_, i) {
             final s = allServices[i];

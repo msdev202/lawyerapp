@@ -6,6 +6,14 @@ import '../data/repositories/lawyer_repository.dart';
 
 final lawyerRepositoryProvider = Provider((_) => LawyerRepository());
 
+// ── Single lawyer detail provider (fetches full data including availability) ──
+
+final lawyerDetailProvider =
+FutureProvider.family<LawyerModel, String>((ref, lawyerId) async {
+  final repo = ref.watch(lawyerRepositoryProvider);
+  return repo.getLawyerById(lawyerId);
+});
+
 // ── Lawyer filter ─────────────────────────────────────────────────────────────
 
 class LawyerFilter {
@@ -77,12 +85,43 @@ class LawyerNotifier extends StateNotifier<LawyerState> {
   }
 
   void filterByCaseType(String caseType) {
+    if (caseType.isEmpty) {
+      resetFilter();
+      return;
+    }
+    final q = caseType.toLowerCase().trim();
     final filtered =
-    state.all.where((l) => l.caseTypes.contains(caseType)).toList();
+    state.all.where((l) => _matchesCaseType(l.caseTypes, q)).toList();
     state = LawyerState(
         all: state.all,
         filtered: filtered,
         filter: LawyerFilter(caseType: caseType));
+  }
+
+  static bool _matchesCaseType(List<String> caseTypes, String query) {
+    const aliases = <String, List<String>>{
+      'criminal': ['criminal law'],
+      'civil': ['civil litigation'],
+      'family': ['family law', 'divorce cases'],
+      'corporate': ['corporate law'],
+      'tax': ['tax law'],
+      'labour': ['labour law', 'employment law'],
+      'property': ['property disputes', 'real estate law'],
+      'ip': ['intellectual property'],
+      'constitutional': ['constitutional law'],
+    };
+
+    for (final raw in caseTypes) {
+      final tag = raw.toLowerCase().trim();
+      if (query.contains(tag) || tag.contains(query)) return true;
+      final mapped = aliases[tag];
+      if (mapped != null &&
+          mapped.any(
+                  (m) => m == query || query.contains(m) || m.contains(query))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void resetFilter() {

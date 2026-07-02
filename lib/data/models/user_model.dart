@@ -10,7 +10,10 @@ class UserModel {
   final String pincode;
   final UserRole role;
   final String? govtIdUrl;
+  final String? profilePhoto;
   final DateTime createdAt;
+  /// For lawyers: 'PENDING' | 'APPROVED' | 'REJECTED'. Null for clients/admins.
+  final String? verificationStatus;
 
   const UserModel({
     required this.id,
@@ -22,12 +25,19 @@ class UserModel {
     required this.pincode,
     required this.role,
     this.govtIdUrl,
+    this.profilePhoto,
     required this.createdAt,
+    this.verificationStatus,
   });
+
+  bool get isLawyerApproved =>
+      role == UserRole.lawyer &&
+          (verificationStatus ?? '').toUpperCase() == 'APPROVED';
 
   UserModel copyWith({
     String? name, String? email, String? city,
     String? state, String? pincode, String? govtIdUrl,
+    String? profilePhoto, String? verificationStatus,
   }) {
     return UserModel(
       id: id, phone: phone, role: role, createdAt: createdAt,
@@ -37,6 +47,8 @@ class UserModel {
       state: state ?? this.state,
       pincode: pincode ?? this.pincode,
       govtIdUrl: govtIdUrl ?? this.govtIdUrl,
+      profilePhoto: profilePhoto ?? this.profilePhoto,
+      verificationStatus: verificationStatus ?? this.verificationStatus,
     );
   }
 }

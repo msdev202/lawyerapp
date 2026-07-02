@@ -1,39 +1,100 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:http/http.dart' as http;
+import 'token_storage_service.dart';
 
 /// Central HTTP client for all AWS API Gateway calls.
-/// Base URL points to the dev stage of the Lawyer App backend.
+///
+/// Auth header is a fresh Firebase ID Token for OTP-based sessions
+/// (auto-refreshed by Firebase). For phone+password sessions — which never
+/// touch Firebase Auth — it falls back to the backend-issued session token
+/// stored by [TokenStorageService].
 class ApiClient {
   static const String _baseUrl =
       'https://qcxgr1ncd6.execute-api.ap-south-1.amazonaws.com/dev';
 
   // ── helpers ──────────────────────────────────────────────────────────────
 
-  static Future<Map<String, dynamic>> _get(String path) async {
-    final res = await http.get(Uri.parse('$_baseUrl$path'));
-    return _handle(res);
+  /// Builds headers. When [auth] is true, fetches a FRESH Firebase ID token
+  /// (forceRefresh: true) and attaches it as Bearer. This prevents stale
+  /// cached tokens from being sent, which was causing 403s from API Gateway.
+  static Future<Map<String, String>> _headers({bool auth = false}) async {
+    final h = <String, String>{'Content-Type': 'application/json'};
+    if (auth) {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user != null) {
+        // forceRefresh: true — always get a fresh token, never a stale cached one
+        final idToken = await user.getIdToken(true);
+        if (idToken != null && idToken.isNotEmpty) {
+          h['Authorization'] = 'Bearer $idToken';
+          print('✅ Firebase ID token attached (fresh)');
+          return h;
+        }
+      }
+
+      // No Firebase session (e.g. user logged in with phone+password) —
+      // fall back to the backend-issued session token, if we have one.
+      final sessionToken = await TokenStorageService.getToken();
+      if (sessionToken != null && sessionToken.isNotEmpty) {
+        h['Authorization'] = 'Bearer $sessionToken';
+        print('✅ Session token attached (password-login session)');
+      } else {
+        print('⚠️ No Firebase user and no session token — refusing to send unauthenticated request');
+        throw ApiException(
+          'Your session has expired. Please log in again.',
+          401,
+        );
+      }
+    }
+    return h;
   }
 
-  static Future<Map<String, dynamic>> _post(
-      String path, Map<String, dynamic> body) async {
-    final res = await http.post(
+  static Future<Map<String, dynamic>> _get(String path,
+      {bool auth = false}) async {
+    final res = await http.get(
       Uri.parse('$_baseUrl$path'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(body),
+      headers: await _headers(auth: auth),
     );
     return _handle(res);
   }
 
+  static Future<Map<String, dynamic>> _post(
+      String path, Map<String, dynamic> body,
+      {bool auth = false}) async {
+    final res = await http.post(
+      Uri.parse('$_baseUrl$path'),
+      headers: await _headers(auth: auth),
+      body: jsonEncode(body),
+    );
+    print('🔴 POST $path → ${res.statusCode} → ${res.body}');
+    return _handle(res);
+  }
+
   static Map<String, dynamic> _handle(http.Response res) {
-    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    print('🔴 _handle: status=${res.statusCode} body=${res.body}');
+    Map<String, dynamic> data;
+    try {
+      data = jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (_) {
+      throw ApiException(
+        'Server error (${res.statusCode}): ${res.body}',
+        res.statusCode,
+      );
+    }
     if (res.statusCode >= 200 && res.statusCode < 300) return data;
-    throw ApiException(data['error'] ?? 'Unknown error', res.statusCode);
+    final msg = data['error'] as String? ??
+        data['message'] as String? ??
+        'Unknown error (${res.statusCode})';
+    throw ApiException(msg, res.statusCode);
   }
 
   // ── Client APIs ──────────────────────────────────────────────────────────
 
-  /// POST /client/signup
-  /// Creates a new client profile in DynamoDB.
+  /// POST /users/signup
+  /// Phone is always stored with the +91 prefix so it matches the Firebase
+  /// phone number and the login lookup.
   static Future<void> createClientProfile({
     required String firebaseUid,
     required String name,
@@ -42,29 +103,65 @@ class ApiClient {
     required String state,
     required String pincode,
     String? email,
+    String? password,
+    String? profilePhoto,
   }) async {
-    await _post('/client/signup', {
+    final normalisedPhone = phone.startsWith('+91') ? phone : '+91$phone';
+    await _post('/users/signup', {
       'firebaseUid': firebaseUid,
-      'name': name,
-      'phone': phone,
+      'fullName': name,
+      'phone': normalisedPhone,
       'city': city,
       'state': state,
       'pincode': pincode,
       if (email != null && email.isNotEmpty) 'email': email,
+      if (password != null && password.isNotEmpty) 'password': password,
+      if (profilePhoto != null && profilePhoto.isNotEmpty)
+        'profilePhoto': profilePhoto,
     });
   }
 
-  /// GET /client/{firebaseUid}
-  /// Returns a client's profile. Throws ApiException(404) if not found.
+  /// GET /users/{firebaseUid}
   static Future<Map<String, dynamic>> getClientProfile(
       String firebaseUid) async {
-    return _get('/client/$firebaseUid');
+    return _get('/users/$firebaseUid', auth: true);
+  }
+
+  /// POST /users/login — phone + password (no token needed for login itself)
+  /// Phone is stored in DynamoDB with the +91 prefix (set during OTP signup),
+  /// so we must send it the same way here.
+  static Future<Map<String, dynamic>> loginClient({
+    required String phone,
+    required String password,
+  }) async {
+    final normalised = phone.startsWith('+91') ? phone : '+91$phone';
+    print('📤 /users/login → phone: $normalised');
+    return _post('/users/login', {
+      'phone': normalised,
+      'password': password,
+    });
   }
 
   // ── Lawyer APIs ──────────────────────────────────────────────────────────
 
+  /// POST /lawyer/login — firebaseUid / phone / password
+  /// Phone is stored with +91 prefix (set during OTP signup), normalise here.
+  static Future<Map<String, dynamic>> loginLawyer({
+    String? firebaseUid,
+    String? phone,
+    String? password,
+  }) async {
+    final body = <String, dynamic>{};
+    if (firebaseUid != null) body['firebaseUid'] = firebaseUid;
+    if (phone != null) {
+      final normalised = phone.startsWith('+91') ? phone : '+91$phone';
+      body['phone'] = normalised;
+    }
+    if (password != null) body['password'] = password;
+    return _post('/lawyer/login', body);
+  }
+
   /// POST /lawyer/signup
-  /// Creates a new lawyer profile in DynamoDB (lawyer-lawyers table).
   static Future<void> createLawyerProfile({
     required String firebaseUid,
     required String fullName,
@@ -75,24 +172,29 @@ class ApiClient {
     required String city,
     required String state,
     required String pincode,
+    required String password,
     String? profilePhoto,
   }) async {
-    await _post('/lawyer/signup', {
+    final normalisedPhone = phone.startsWith('+91') ? phone : '+91$phone';
+    final payload = {
       'firebaseUid': firebaseUid,
       'fullName': fullName,
-      'phone': phone,
+      'phone': normalisedPhone,
       'gender': gender,
       'dob': dob,
       'address': address,
       'city': city,
       'state': state,
       'pincode': pincode,
-      if (profilePhoto != null) 'profilePhoto': profilePhoto,
-    });
+      'password': password,
+      if (profilePhoto != null && profilePhoto.isNotEmpty)
+        'profilePhoto': profilePhoto,
+    };
+    print('🟡 /lawyer/signup payload: $payload');
+    await _post('/lawyer/signup', payload);
   }
 
   /// POST /lawyer/professional-details
-  /// Submits lawyer professional info; sets verificationStatus = PENDING.
   static Future<void> submitProfessionalDetails({
     required String firebaseUid,
     required String barCouncilNumber,
@@ -101,7 +203,7 @@ class ApiClient {
     required String experience,
     required List<String> languages,
     required List<String> practiceAreas,
-    required String availability,
+    required Map<String, dynamic> availability,
   }) async {
     await _post('/lawyer/professional-details', {
       'firebaseUid': firebaseUid,
@@ -112,147 +214,194 @@ class ApiClient {
       'languages': languages,
       'practiceAreas': practiceAreas,
       'availability': availability,
-    });
+    }, auth: true);
   }
 
   /// GET /lawyer/profile-status/{firebaseUid}
-  /// Returns profileCompleted + verificationStatus.
   static Future<Map<String, dynamic>> getLawyerProfileStatus(
       String firebaseUid) async {
-    return _get('/lawyer/profile-status/$firebaseUid');
+    return _get('/lawyer/profile-status/$firebaseUid', auth: true);
   }
 
   /// GET /lawyer/{firebaseUid}
-  /// Returns full lawyer info (basicDetails + professionalDetails).
-  /// Throws ApiException(404) if not found.
   static Future<Map<String, dynamic>> getLawyerById(
       String firebaseUid) async {
-    return _get('/lawyer/$firebaseUid');
+    return _get('/lawyer/$firebaseUid', auth: true);
   }
 
   /// GET /lawyer/list
-  /// Returns all APPROVED lawyers.
   static Future<List<dynamic>> getApprovedLawyers() async {
-    final res = await http.get(Uri.parse('$_baseUrl/lawyer/list'));
+    final res = await http.get(
+      Uri.parse('$_baseUrl/lawyer/list'),
+      headers: await _headers(auth: true),
+    );
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return jsonDecode(res.body) as List<dynamic>;
     }
     final err = jsonDecode(res.body) as Map<String, dynamic>;
-    throw ApiException(err['error'] ?? 'Unknown error', res.statusCode);
-  }
-
-  /// GET /lawyer/pending
-  /// Returns all lawyers with verificationStatus = PENDING (Admin only).
-  static Future<List<dynamic>> getPendingLawyers() async {
-    final res = await http.get(Uri.parse('$_baseUrl/lawyer/pending'));
-    if (res.statusCode >= 200 && res.statusCode < 300) {
-      return jsonDecode(res.body) as List<dynamic>;
-    }
-    final err = jsonDecode(res.body) as Map<String, dynamic>;
-    throw ApiException(err['error'] ?? 'Unknown error', res.statusCode);
-  }
-
-  /// POST /lawyer/approve  — Admin action
-  static Future<void> approveLawyer(String firebaseUid) async {
-    await _post('/lawyer/approve', {'firebaseUid': firebaseUid});
-  }
-
-  /// POST /lawyer/reject  — Admin action
-  static Future<void> rejectLawyer(
-      {required String firebaseUid, required String reason}) async {
-    await _post('/lawyer/reject', {
-      'firebaseUid': firebaseUid,
-      'reason': reason,
-    });
+    throw ApiException(
+      err['error'] as String? ?? err['message'] as String? ?? 'Unknown error',
+      res.statusCode,
+    );
   }
 
   // ── Slot / Availability APIs ─────────────────────────────────────────────
 
-  /// GET /lawyer/available-slots/{firebaseUid}?date=YYYY-MM-DD
+  /// GET /lawyer/slots/{firebaseUid}?date=YYYY-MM-DD
   static Future<Map<String, dynamic>> getAvailableSlots(
       {required String firebaseUid, required String date}) async {
-    return _get('/lawyer/available-slots/$firebaseUid?date=$date');
+    return _get('/lawyer/slots/$firebaseUid?date=$date', auth: false);
   }
 
   /// GET /lawyer/availability/{firebaseUid}
   static Future<Map<String, dynamic>> getLawyerAvailability(
       String firebaseUid) async {
-    return _get('/lawyer/availability/$firebaseUid');
+    return _get('/lawyer/availability/$firebaseUid', auth: true);
   }
 
   // ── Appointment APIs ─────────────────────────────────────────────────────
 
-  /// POST /appointment/book
-  /// Creates a new appointment and returns appointment details.
+  /// POST /booking/create
   static Future<Map<String, dynamic>> bookAppointment({
-    required String clientId,
+    required String userId,
     required String lawyerId,
-    required String date,      // YYYY-MM-DD
-    required String timeSlot,  // e.g. "10:00 AM"
-    required String consultationType, // "video" | "audio" | "chat"
-    required double fee,
+    required String caseType,
+    required String consultationType,
+    required String consultationMode,
+    required String slotDate,
+    required String slotTime,
+    required double amount,
     String? paymentId,
   }) async {
-    return _post('/appointment/book', {
-      'clientId': clientId,
+    return _post('/booking/create', {
+      'userId': userId,
       'lawyerId': lawyerId,
-      'date': date,
-      'timeSlot': timeSlot,
+      'caseType': caseType,
       'consultationType': consultationType,
-      'fee': fee,
+      'consultationMode': consultationMode,
+      'slotDate': slotDate,
+      'slotTime': slotTime,
+      'amount': amount,
       if (paymentId != null) 'paymentId': paymentId,
-    });
+    }, auth: true);
   }
 
-  /// GET /appointment/client/{clientId}
-  /// Returns all appointments for a client.
   static Future<List<dynamic>> getClientAppointments(String clientId) async {
-    final res = await http.get(Uri.parse('$_baseUrl/appointment/client/$clientId'));
+    final res = await http.get(
+      Uri.parse('$_baseUrl/booking/user/$clientId'),
+      headers: await _headers(auth: true),
+    );
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      return jsonDecode(res.body) as List<dynamic>;
+      return _unwrapBookings(jsonDecode(res.body));
     }
     final err = jsonDecode(res.body) as Map<String, dynamic>;
-    throw ApiException(err['error'] ?? 'Unknown error', res.statusCode);
+    throw ApiException(
+      err['error'] as String? ?? err['message'] as String? ?? 'Unknown error',
+      res.statusCode,
+    );
   }
 
-  /// GET /appointment/lawyer/{lawyerId}
-  /// Returns all appointments for a lawyer.
   static Future<List<dynamic>> getLawyerAppointments(String lawyerId) async {
-    final res = await http.get(Uri.parse('$_baseUrl/appointment/lawyer/$lawyerId'));
+    final res = await http.get(
+      Uri.parse('$_baseUrl/booking/lawyer/$lawyerId'),
+      headers: await _headers(auth: true),
+    );
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      return jsonDecode(res.body) as List<dynamic>;
+      return _unwrapBookings(jsonDecode(res.body));
     }
     final err = jsonDecode(res.body) as Map<String, dynamic>;
-    throw ApiException(err['error'] ?? 'Unknown error', res.statusCode);
+    throw ApiException(
+      err['error'] as String? ?? err['message'] as String? ?? 'Unknown error',
+      res.statusCode,
+    );
+  }
+
+  /// Lambda returns either a plain array or a wrapped object like
+  /// {"count": 2, "bookings": [...]}. Handle both.
+  static List<dynamic> _unwrapBookings(dynamic decoded) {
+    if (decoded is List) return decoded;
+    if (decoded is Map<String, dynamic>) {
+      final inner = decoded['bookings'] ?? decoded['items'] ?? decoded['data'];
+      if (inner is List) return inner;
+    }
+    return [];
+  }
+
+  /// POST /booking/approve
+  /// Called by the lawyer to confirm a pending booking.
+  /// Per the API contract this endpoint ONLY approves — it has no concept
+  /// of a "status" field, so it must never be used for rejection.
+  static Future<void> approveBooking(String bookingId) async {
+    await _post('/booking/approve', {'bookingId': bookingId}, auth: true);
+  }
+
+  /// POST /booking/reject-refund
+  /// Called by the lawyer to reject a pending booking. This is a SEPARATE
+  /// endpoint from /booking/approve — it also triggers the payment refund.
+  static Future<void> rejectBooking(String bookingId) async {
+    await _post('/booking/reject-refund', {'bookingId': bookingId}, auth: true);
   }
 
   // ── S3 Upload ────────────────────────────────────────────────────────────
 
-  /// POST /upload/generate-url
-  /// Returns { uploadUrl, fileUrl } — uploadUrl expires in 5 minutes.
   static Future<Map<String, dynamic>> generateUploadUrl({
     required String fileName,
-    required String folder, // e.g. "lawyer-documents"
+    required String folder,
   }) async {
-    return _post('/upload/generate-url', {
-      'fileName': fileName,
-      'folder': folder,
-    });
+    final res = await http.post(
+      Uri.parse('$_baseUrl/lawyer/upload-url'),
+      headers: await _headers(auth: true),
+      body: jsonEncode({'fileName': fileName, 'folder': folder}),
+    );
+    print('🔴 generate-url response: ${res.statusCode} → ${res.body}');
+    return _handle(res);
   }
 
-  /// Uploads a file to S3 using the pre-signed PUT URL.
-  static Future<void> uploadToS3(
-      {required String presignedUrl,
-        required List<int> fileBytes,
-        required String contentType}) async {
-    final res = await http.put(
-      Uri.parse(presignedUrl),
-      headers: {'Content-Type': contentType},
-      body: fileBytes,
-    );
-    if (res.statusCode != 200 && res.statusCode != 204) {
-      throw ApiException('S3 upload failed (${res.statusCode})', res.statusCode);
+  static Future<void> uploadToS3({
+    required String presignedUrl,
+    required String filePath,
+    required String contentType,
+  }) async {
+    final file = File(filePath);
+    final fileSize = await file.length();
+
+    const maxBytes = 5 * 1024 * 1024;
+    if (fileSize > maxBytes) {
+      final sizeMb = (fileSize / (1024 * 1024)).toStringAsFixed(1);
+      throw ApiException(
+        'File too large ($sizeMb MB). Max allowed is 5 MB.',
+        413,
+      );
     }
+
+    print('Uploading to S3: $fileSize bytes, type: $contentType');
+
+    final httpClient = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 30)
+      ..idleTimeout = const Duration(seconds: 300);
+
+    final request = await httpClient
+        .putUrl(Uri.parse(presignedUrl))
+        .timeout(const Duration(seconds: 60));
+
+    request.headers.set(HttpHeaders.contentTypeHeader, contentType);
+    request.contentLength = fileSize;
+    request.headers.removeAll(HttpHeaders.transferEncodingHeader);
+
+    await request.addStream(file.openRead());
+    final response =
+    await request.close().timeout(const Duration(seconds: 300));
+    await response.drain<void>();
+
+    print('S3 PUT response: ${response.statusCode}');
+
+    if (response.statusCode != 200 && response.statusCode != 204) {
+      throw ApiException(
+        'S3 upload failed (${response.statusCode})',
+        response.statusCode,
+      );
+    }
+    httpClient.close();
   }
 }
 

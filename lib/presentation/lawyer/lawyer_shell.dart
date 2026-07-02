@@ -1,40 +1,67 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
-import '../../core/theme/app_colors.dart';
-import '../../core/constants/route_names.dart';
 
-class LawyerShell extends StatelessWidget {
-  final Widget child;
-  const LawyerShell({super.key, required this.child});
+class LawyerShell extends StatefulWidget {
+  final StatefulNavigationShell navigationShell;
+  const LawyerShell({super.key, required this.navigationShell});
 
-  int _index(BuildContext context) {
-    final loc = GoRouterState.of(context).matchedLocation;
-    if (loc.startsWith(RouteNames.lawyerClients))      return 1;
-    if (loc.startsWith(RouteNames.lawyerAppointments)) return 2;
-    if (loc.startsWith(RouteNames.lawyerProfile))      return 3;
-    return 0;
+  @override
+  State<LawyerShell> createState() => _LawyerShellState();
+}
+
+class _LawyerShellState extends State<LawyerShell> {
+  DateTime? _lastBackPress;
+
+  Future<void> _handleBack(BuildContext context) async {
+    // Not on Home -> go to Home tab first.
+    if (widget.navigationShell.currentIndex != 0) {
+      widget.navigationShell.goBranch(0);
+      return;
+    }
+
+    // Already on Home -> require a second press within 2s to exit.
+    final now = DateTime.now();
+    if (_lastBackPress == null ||
+        now.difference(_lastBackPress!) > const Duration(seconds: 2)) {
+      _lastBackPress = now;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Press back again to exit'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      return;
+    }
+
+    SystemNavigator.pop();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: child,
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _index(context),
-        onTap: (i) {
-          switch (i) {
-            case 0: context.go(RouteNames.lawyerHome);         break;
-            case 1: context.go(RouteNames.lawyerClients);      break;
-            case 2: context.go(RouteNames.lawyerAppointments); break;
-            case 3: context.go(RouteNames.lawyerProfile);      break;
-          }
-        },
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.home_rounded),             label: 'Home'),
-          BottomNavigationBarItem(icon: Icon(Icons.people_rounded),           label: 'Clients'),
-          BottomNavigationBarItem(icon: Icon(Icons.calendar_month_rounded),   label: 'Schedule'),
-          BottomNavigationBarItem(icon: Icon(Icons.person_rounded),           label: 'Profile'),
-        ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack(context);
+      },
+      child: Scaffold(
+        body: widget.navigationShell,
+        bottomNavigationBar: BottomNavigationBar(
+          currentIndex: widget.navigationShell.currentIndex,
+          onTap: (i) => widget.navigationShell.goBranch(
+            i,
+            initialLocation: i == widget.navigationShell.currentIndex,
+          ),
+          items: const [
+            BottomNavigationBarItem(icon: Icon(Icons.home_rounded),             label: 'Home'),
+            BottomNavigationBarItem(icon: Icon(Icons.people_rounded),           label: 'Clients'),
+            BottomNavigationBarItem(icon: Icon(Icons.calendar_month_rounded),   label: 'Schedule'),
+            BottomNavigationBarItem(icon: Icon(Icons.person_rounded),           label: 'Profile'),
+          ],
+        ),
       ),
     );
   }

@@ -41,4 +41,27 @@ class AppointmentModel {
     final diff = appointmentDate.difference(DateTime.now()).inMinutes;
     return status == AppointmentStatus.confirmed && diff <= 10 && diff >= -60;
   }
+
+  AppointmentModel copyWith({
+    String? clientName,
+    String? lawyerName,
+    String? lawyerPhotoUrl,
+  }) {
+    return AppointmentModel(
+      id: id,
+      clientId: clientId,
+      clientName: clientName ?? this.clientName,
+      lawyerId: lawyerId,
+      lawyerName: lawyerName ?? this.lawyerName,
+      lawyerPhotoUrl: lawyerPhotoUrl ?? this.lawyerPhotoUrl,
+      appointmentDate: appointmentDate,
+      timeSlot: timeSlot,
+      consultationType: consultationType,
+      status: status,
+      fee: fee,
+      paymentId: paymentId,
+      roomId: roomId,
+      createdAt: createdAt,
+    );
+  }
 }

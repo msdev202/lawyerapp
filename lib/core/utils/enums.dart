@@ -1,4 +1,4 @@
-enum UserRole { client, lawyer, admin }
+enum UserRole { client, lawyer }
 
 enum LawyerStatus {
   profileIncomplete,

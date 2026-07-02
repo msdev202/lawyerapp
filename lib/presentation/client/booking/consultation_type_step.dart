@@ -29,8 +29,7 @@ class ConsultationTypeStep extends StatelessWidget {
           final active = selected == type;
           return GestureDetector(
             onTap: () => onSelect(type),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
+            child: Container(
               margin: const EdgeInsets.only(bottom: 14),
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(

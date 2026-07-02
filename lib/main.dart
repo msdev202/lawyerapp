@@ -4,6 +4,7 @@ import 'package:firebase_core/firebase_core.dart';
 
 import 'app.dart';
 import 'firebase_options.dart';
+import 'core/Services/api_client.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -14,12 +15,13 @@ Future<void> main() async {
     );
   } catch (e) {
     if (e is FirebaseException && e.code == 'duplicate-app') {
-      // Firebase was already initialized natively (e.g. by the
-      // google-services.json auto-init provider). Safe to continue.
+      // Firebase was already initialized natively. Safe to continue.
     } else {
       rethrow;
     }
   }
+
+
 
   runApp(
     const ProviderScope(

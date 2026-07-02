@@ -37,12 +37,4 @@ class RouteNames {
   static const String lawyerPending     = '/lawyer/pending';
   static const String lawyerRejected    = '/lawyer/rejected';
   static const String lawyerChatDetail  = '/lawyer/chat/:roomId';
-
-  // Admin shell
-  static const String adminShell        = '/admin';
-  static const String adminDashboard    = '/admin/dashboard';
-  static const String adminVerification = '/admin/verification';
-  static const String adminUsers        = '/admin/users';
-  static const String adminAppointments = '/admin/appointments';
-  static const String adminReports      = '/admin/reports';
 }

@@ -63,6 +63,18 @@ class FirebaseAuthService {
     return result.user;
   }
 
+  // ── Custom token (phone+password login) ──────────────────────────────────
+
+  /// Signs into Firebase using a custom token minted by our backend after a
+  /// successful phone+password login. This gives password-login users a real
+  /// Firebase session, just like OTP users — so ApiClient's normal Firebase
+  /// ID-token path covers every authenticated request, no separate session
+  /// token storage needed.
+  static Future<User?> signInWithCustomToken(String customToken) async {
+    final result = await _auth.signInWithCustomToken(customToken);
+    return result.user;
+  }
+
   // ── Current user ─────────────────────────────────────────────────────────
 
   static User? get currentUser => _auth.currentUser;

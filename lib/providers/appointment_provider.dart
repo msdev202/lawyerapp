@@ -50,16 +50,29 @@ class AppointmentNotifier extends StateNotifier<AppointmentState> {
     final authState = _ref.read(authProvider);
     final uid  = authState.user?.id;
     final role = authState.role;
-    if (uid == null) return;
+
+    print('📅 loadAppointments called — uid=$uid role=$role');
+
+    if (uid == null || uid.isEmpty) {
+      print('❌ loadAppointments: uid is null/empty, skipping');
+      state = state.copyWith(isLoading: false, error: 'Not logged in');
+      return;
+    }
 
     state = state.copyWith(isLoading: true, clearError: true);
     try {
-      final list = role == UserRole.lawyer
-          ? await _repo.getLawyerAppointments(uid)
-          : await _repo.getClientAppointments(uid);
-
+      List<AppointmentModel> list;
+      if (role == UserRole.lawyer) {
+        print('📅 Fetching lawyer appointments for uid: $uid');
+        list = await _repo.getLawyerAppointments(uid);
+      } else {
+        print('📅 Fetching client appointments for uid: $uid');
+        list = await _repo.getClientAppointments(uid);
+      }
+      print('📅 Got ${list.length} appointments');
       state = state.copyWith(isLoading: false, appointments: list);
     } catch (e) {
+      print('❌ loadAppointments error: $e');
       state = state.copyWith(isLoading: false, error: e.toString());
     }
   }
@@ -72,6 +85,7 @@ class AppointmentNotifier extends StateNotifier<AppointmentState> {
     required String timeSlot,
     required ConsultationType consultationType,
     required double fee,
+    String caseType = 'General Consultation',
     String? paymentId,
   }) async {
     final authState = _ref.read(authProvider);
@@ -89,6 +103,7 @@ class AppointmentNotifier extends StateNotifier<AppointmentState> {
         timeSlot: timeSlot,
         consultationType: consultationType,
         fee: fee,
+        caseType: caseType,
         paymentId: paymentId,
       );
       state = state.copyWith(
@@ -110,14 +125,16 @@ StateNotifierProvider<AppointmentNotifier, AppointmentState>((ref) {
   return AppointmentNotifier(ref.read(appointmentRepositoryProvider), ref);
 });
 
-// ── Convenience selectors ─────────────────────────────────────────────────────
+// ── Convenience selectors (CLIENT side) ───────────────────────────────────────
 
+/// Upcoming = pending OR confirmed, date in future
 final upcomingAppointmentsProvider = Provider<List<AppointmentModel>>((ref) {
   return ref
       .watch(appointmentProvider)
       .appointments
       .where((a) =>
-  a.status == AppointmentStatus.confirmed &&
+  (a.status == AppointmentStatus.confirmed ||
+      a.status == AppointmentStatus.pending) &&
       a.appointmentDate.isAfter(DateTime.now()))
       .toList()
     ..sort((a, b) => a.appointmentDate.compareTo(b.appointmentDate));

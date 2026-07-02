@@ -25,9 +25,7 @@ import '../../presentation/lawyer/home/lawyer_home_screen.dart';
 import '../../presentation/lawyer/clients/clients_list_screen.dart';
 import '../../presentation/lawyer/profile_complete/profile_complete_screen.dart';
 import '../../presentation/lawyer/pending/lawyer_pending_screen.dart';
-import '../../presentation/admin/admin_shell.dart';
-import '../../presentation/admin/dashboard_screen.dart';
-import '../../presentation/admin/verification_screen.dart';
+import '../../presentation/lawyer/appointments/lawyer_appointments_screen.dart';
 
 /// Notifies GoRouter to re-run its `redirect` callback whenever auth state
 /// changes — WITHOUT recreating the GoRouter instance itself.
@@ -81,8 +79,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       // Logged in → redirect away from auth screens
       if (loc == RouteNames.roleSelection || loc == RouteNames.login) {
         if (role == UserRole.client) return RouteNames.clientHome;
-        if (role == UserRole.lawyer) return RouteNames.lawyerPending;
-        if (role == UserRole.admin)  return RouteNames.adminDashboard;
+        if (role == UserRole.lawyer) {
+          final user = authState.user;
+          if (user != null && user.isLawyerApproved) return RouteNames.lawyerHome;
+          return RouteNames.lawyerPending;
+        }
       }
       return null;
     },
@@ -97,27 +98,20 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (_, __) => const LoginScreen(),
       ),
 
-      // Client register — Step 1 (phone) or Step 2 (details after OTP)
+      // Client register — single screen: phone → OTP → details, all inline.
       GoRoute(
         path: RouteNames.clientRegister,
-        builder: (_, state) {
-          final extra = state.extra as Map<String, dynamic>?;
-          final verifiedPhone = extra?['verifiedPhone'] as String?;
-          return ClientRegisterScreen(verifiedPhone: verifiedPhone);
-        },
+        builder: (_, __) => const ClientRegisterScreen(),
       ),
 
-      // Lawyer register — Step 1 (phone) or Step 2 (details after OTP)
+      // Lawyer register — single screen: phone → OTP → details, all inline.
       GoRoute(
         path: RouteNames.lawyerRegister,
-        builder: (_, state) {
-          final extra = state.extra as Map<String, dynamic>?;
-          final verifiedPhone = extra?['verifiedPhone'] as String?;
-          return LawyerRegisterScreen(verifiedPhone: verifiedPhone);
-        },
+        builder: (_, __) => const LawyerRegisterScreen(),
       ),
 
-      // OTP screen — receives phone + role + optional isLogin flag via extra map
+      // OTP screen — used only by the returning-user Login flow now.
+      // Registration verifies OTP inline on its own screen (see above).
       GoRoute(
         path: RouteNames.otpVerify,
         builder: (_, state) {
@@ -138,8 +132,6 @@ final routerProvider = Provider<GoRouter>((ref) {
             orElse: () => UserRole.client,
           );
 
-          print("OTP SCREEN OPENED");
-
           return OtpScreen(
             phone: phone,
             role: role,
@@ -154,13 +146,25 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
 
       // ── Client shell with bottom nav ──────────────────────────────────────
-      ShellRoute(
-        builder: (_, __, child) => ClientShell(child: child),
-        routes: [
-          GoRoute(path: RouteNames.clientHome,     builder: (_, __) => const ClientHomeScreen()),
-          GoRoute(path: RouteNames.clientServices, builder: (_, __) => const ServicesScreen()),
-          GoRoute(path: RouteNames.clientChats,    builder: (_, __) => const ChatsListScreen()),
-          GoRoute(path: RouteNames.clientProfile,  builder: (_, __) => const ClientProfileScreen()),
+      // StatefulShellRoute (not plain ShellRoute) — this is the pattern
+      // go_router actually supports for reliable back-button / PopScope
+      // behavior with a bottom nav bar. Plain ShellRoute's nested Navigator
+      // doesn't cooperate correctly with custom back handling.
+      StatefulShellRoute.indexedStack(
+        builder: (_, __, navigationShell) => ClientShell(navigationShell: navigationShell),
+        branches: [
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.clientHome, builder: (_, __) => const ClientHomeScreen()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.clientServices, builder: (_, __) => const ServicesScreen()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.clientChats, builder: (_, __) => const ChatsListScreen()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.clientProfile, builder: (_, __) => const ClientProfileScreen()),
+          ]),
         ],
       ),
 
@@ -187,13 +191,21 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
 
       // ── Lawyer shell ──────────────────────────────────────────────────────
-      ShellRoute(
-        builder: (_, __, child) => LawyerShell(child: child),
-        routes: [
-          GoRoute(path: RouteNames.lawyerHome,         builder: (_, __) => const LawyerHomeScreen()),
-          GoRoute(path: RouteNames.lawyerClients,      builder: (_, __) => const ClientsListScreen()),
-          GoRoute(path: RouteNames.lawyerAppointments, builder: (_, __) => const AppointmentsScreen()),
-          GoRoute(path: RouteNames.lawyerProfile,      builder: (_, __) => const ClientProfileScreen()),
+      StatefulShellRoute.indexedStack(
+        builder: (_, __, navigationShell) => LawyerShell(navigationShell: navigationShell),
+        branches: [
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.lawyerHome, builder: (_, __) => const LawyerHomeScreen()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.lawyerClients, builder: (_, __) => const ClientsListScreen()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.lawyerAppointments, builder: (_, __) => const LawyerAppointmentsScreen()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: RouteNames.lawyerProfile, builder: (_, __) => const ClientProfileScreen()),
+          ]),
         ],
       ),
       GoRoute(
@@ -207,15 +219,6 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: RouteNames.lawyerPending,
         builder: (_, __) => const LawyerPendingScreen(),
-      ),
-
-      // ── Admin shell ───────────────────────────────────────────────────────
-      ShellRoute(
-        builder: (_, __, child) => AdminShell(child: child),
-        routes: [
-          GoRoute(path: RouteNames.adminDashboard,    builder: (_, __) => const DashboardScreen()),
-          GoRoute(path: RouteNames.adminVerification, builder: (_, __) => const VerificationScreen()),
-        ],
       ),
     ],
   );

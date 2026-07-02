@@ -5,15 +5,32 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_text_styles.dart';
 import '../../../core/utils/helpers.dart';
 import '../../../providers/booking_provider.dart';
+import '../../../providers/appointment_provider.dart';
+import '../../../providers/lawyer_provider.dart';
+import '../../../core/Services/api_client.dart';
 import '../../shared/widgets/primary_button.dart';
 
-class BookingSummaryScreen extends ConsumerWidget {
+class BookingSummaryScreen extends ConsumerStatefulWidget {
   final BookingState booking;
   const BookingSummaryScreen({super.key, required this.booking});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final lawyer = booking.selectedLawyer!;
+  ConsumerState<BookingSummaryScreen> createState() => _BookingSummaryScreenState();
+}
+
+class _BookingSummaryScreenState extends ConsumerState<BookingSummaryScreen> {
+  bool _isProcessing = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final booking = widget.booking;
+
+    // ✅ FIX: Guard against null selectedLawyer — can happen on first build
+    // frame before startBooking() completes via addPostFrameCallback.
+    final lawyer = booking.selectedLawyer;
+    if (lawyer == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -36,8 +53,10 @@ class BookingSummaryScreen extends ConsumerWidget {
             CircleAvatar(
               radius: 28,
               backgroundColor: AppColors.navyChip,
-              backgroundImage: lawyer.photoUrl != null ? NetworkImage(lawyer.photoUrl!) : null,
-              child: lawyer.photoUrl == null
+              backgroundImage: (lawyer.photoUrl != null && lawyer.photoUrl!.isNotEmpty)
+                  ? NetworkImage(lawyer.photoUrl!)
+                  : null,
+              child: lawyer.photoUrl == null || lawyer.photoUrl!.isEmpty
                   ? Text(Helpers.initials(lawyer.name),
                   style: const TextStyle(color: AppColors.navyLight, fontWeight: FontWeight.w700, fontFamily: 'Poppins'))
                   : null,
@@ -83,7 +102,7 @@ class BookingSummaryScreen extends ConsumerWidget {
                   : '-',
             ),
             const Divider(height: 20),
-            _DetailRow(
+            const _DetailRow(
               icon: Icons.timer_rounded,
               label: 'Duration',
               value: '30 minutes',
@@ -139,13 +158,13 @@ class BookingSummaryScreen extends ConsumerWidget {
         const SizedBox(height: 24),
 
         GoldButton(
-          label: 'Pay ${Helpers.formatFee(booking.totalFee)}',
-          onPressed: () => _mockPay(context, ref),
+          label: _isProcessing ? 'Booking...' : 'Pay ${Helpers.formatFee(booking.totalFee)}',
+          onPressed: _isProcessing ? null : () => _payAndBook(context),
         ),
         const SizedBox(height: 12),
         PrimaryButton(
           label: 'Cancel',
-          onPressed: () => context.pop(),
+          onPressed: _isProcessing ? null : () => context.pop(),
           bgColor: AppColors.dangerLight,
           textColor: AppColors.danger,
         ),
@@ -154,11 +173,78 @@ class BookingSummaryScreen extends ConsumerWidget {
     );
   }
 
-  void _mockPay(BuildContext context, WidgetRef ref) async {
-    // Phase 1: mock payment success
-    await Future.delayed(const Duration(milliseconds: 800));
-    ref.read(bookingProvider.notifier).reset();
-    if (context.mounted) {
+  Future<void> _payAndBook(BuildContext context) async {
+    final booking = widget.booking;
+    final lawyer = booking.selectedLawyer;
+
+    if (lawyer == null ||
+        booking.consultationType == null ||
+        booking.selectedDate == null ||
+        booking.selectedSlot == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please complete all booking steps first.')),
+      );
+      return;
+    }
+
+    setState(() => _isProcessing = true);
+
+    // ── Re-check the slot is still free right before paying ────────────
+    // The slot list on the previous screen may be a minute or two stale
+    // by the time the user reaches Pay (they may have taken time on the
+    // consultation-type/date/summary steps, or someone else booked it
+    // in the meantime). Re-fetching here catches that instead of letting
+    // them "pay" for a slot that's already gone.
+    try {
+      final freshSlots = await ref.read(lawyerRepositoryProvider).getAvailableSlots(
+        firebaseUid: lawyer.id,
+        date: '${booking.selectedDate!.year}-'
+            '${booking.selectedDate!.month.toString().padLeft(2, '0')}-'
+            '${booking.selectedDate!.day.toString().padLeft(2, '0')}',
+      );
+      if (!freshSlots.contains(booking.selectedSlot!.startTime)) {
+        if (!mounted) return;
+        setState(() => _isProcessing = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text(
+              'That slot was just booked by someone else. Please pick another time.')),
+        );
+        ref.read(bookingProvider.notifier).clearSlotAndReturnToSelection();
+        return;
+      }
+    } catch (_) {
+      // If the availability re-check itself fails (network blip etc.),
+      // don't block the user — fall through and let /booking/create be
+      // the final source of truth, same as before this fix.
+    }
+
+    String? paymentId;
+    await Future.delayed(const Duration(milliseconds: 600));
+    paymentId = 'mock_pay_${DateTime.now().millisecondsSinceEpoch}';
+
+    try {
+      final appointment = await ref.read(appointmentProvider.notifier).bookAppointment(
+        lawyerId: lawyer.id,
+        lawyerName: lawyer.name,
+        date: booking.selectedDate!,
+        timeSlot: booking.selectedSlot!.startTime,
+        consultationType: booking.consultationType!,
+        fee: booking.totalFee,
+        paymentId: paymentId,
+      );
+
+      if (!mounted) return;
+
+      if (appointment == null) {
+        final err = ref.read(appointmentProvider).error ?? 'Booking failed. Please try again.';
+        setState(() => _isProcessing = false);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+        return;
+      }
+
+      ref.read(bookingProvider.notifier).reset();
+
+      if (!context.mounted) return;
       showDialog(
         context: context,
         barrierDismissible: false,
@@ -186,6 +272,24 @@ class BookingSummaryScreen extends ConsumerWidget {
             ),
           ]),
         ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _isProcessing = false);
+      final alreadyBooked = e.message.toLowerCase().contains('already booked');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(alreadyBooked
+            ? 'That slot was just booked by someone else. Please pick another time.'
+            : 'Booking failed: ${e.message}')),
+      );
+      if (alreadyBooked) {
+        ref.read(bookingProvider.notifier).clearSlotAndReturnToSelection();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isProcessing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Something went wrong: $e')),
       );
     }
   }

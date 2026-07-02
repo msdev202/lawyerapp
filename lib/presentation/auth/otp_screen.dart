@@ -9,19 +9,21 @@ import '../../core/utils/enums.dart';
 import '../../providers/auth_provider.dart';
 import '../shared/widgets/primary_button.dart';
 
+/// OTP screen used by the returning-user Login flow only.
+///
+/// New-user registration (Client/Lawyer) now verifies OTP inline on its
+/// own screen — see ClientRegisterScreen / LawyerRegisterScreen — so this
+/// screen is reached only from LoginScreen, with isLogin always true.
 class OtpScreen extends ConsumerStatefulWidget {
   final String phone;
   final UserRole role;
-
-  /// When true, the user came from LoginScreen (returning user).
-  /// When false (default), they came from a register screen (new user).
   final bool isLogin;
 
   const OtpScreen({
     super.key,
     required this.phone,
     required this.role,
-    this.isLogin = false,
+    this.isLogin = true,
   });
 
   @override
@@ -52,36 +54,20 @@ class _OtpScreenState extends ConsumerState<OtpScreen> {
       return;
     }
 
-    // ── Returning user (Login flow) ──────────────────────────────────────
-    if (widget.isLogin) {
-      final loggedIn = await ref
-          .read(authProvider.notifier)
-          .loginAfterOtp(role: widget.role);
-      if (!mounted) return;
+    // Returning user (Login flow) — the only flow that reaches this screen.
+    final loggedIn = await ref
+        .read(authProvider.notifier)
+        .loginAfterOtp(role: widget.role);
+    if (!mounted) return;
 
-      if (!loggedIn) {
-        final err = ref.read(authProvider).error ?? 'Account not found';
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(err), backgroundColor: AppColors.danger));
-        // Go back to login so user can register instead
-        context.go(RouteNames.login);
-      }
-      // Router redirect will handle navigation based on role + status
-      return;
+    if (!loggedIn) {
+      final err = ref.read(authProvider).error ?? 'Account not found';
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err), backgroundColor: AppColors.danger));
+      // Go back to login so user can register instead
+      context.go(RouteNames.login);
     }
-
-    // ── New user (Register flow) ─────────────────────────────────────────
-    if (widget.role == UserRole.lawyer) {
-      context.pushReplacement(
-        RouteNames.lawyerRegister,
-        extra: {'verifiedPhone': widget.phone},
-      );
-    } else {
-      context.pushReplacement(
-        RouteNames.clientRegister,
-        extra: {'verifiedPhone': widget.phone},
-      );
-    }
+    // Router redirect will handle navigation based on role + status
   }
 
   @override

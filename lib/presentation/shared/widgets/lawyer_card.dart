@@ -39,7 +39,7 @@ class LawyerCard extends StatelessWidget {
         CircleAvatar(
           radius: radius,
           backgroundColor: AppColors.navyChip,
-          backgroundImage: lawyer.photoUrl != null ? NetworkImage(lawyer.photoUrl!) : null,
+          backgroundImage: (lawyer.photoUrl != null && lawyer.photoUrl!.isNotEmpty) ? NetworkImage(lawyer.photoUrl!) : null,
           child: lawyer.photoUrl == null
               ? Text(Helpers.initials(lawyer.name),
               style: TextStyle(

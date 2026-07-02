@@ -7,35 +7,45 @@ import '../../../core/constants/route_names.dart';
 import '../../../core/utils/helpers.dart';
 import '../../../providers/auth_provider.dart';
 import '../../../providers/lawyer_provider.dart';
-import '../../shared/widgets/lawyer_card.dart';
 
+// ✅ Category names now match the actual practice area labels stored in the DB
 const List<Map<String, dynamic>> _categories = [
-  {'name': 'Criminal Cases',              'icon': Icons.gavel_rounded,            'color': 0xFFD84040},
-  {'name': 'Civil Cases',                 'icon': Icons.account_balance_rounded,  'color': 0xFF0EA5E9},
-  {'name': 'Family & Personal Cases',     'icon': Icons.family_restroom_rounded,  'color': 0xFF1876D1},
-  {'name': 'Corporate & Business Cases',  'icon': Icons.business_rounded,         'color': 0xFF8B5CF6},
-  {'name': 'Consumer Cases',              'icon': Icons.shopping_bag_rounded,     'color': 0xFF0D9488},
-  {'name': 'Property & Real Estate Cases','icon': Icons.home_work_rounded,        'color': 0xFF1A9E6B},
-  {'name': 'Tax & Financial Cases',       'icon': Icons.calculate_rounded,        'color': 0xFFB45309},
-  {'name': 'Immigration & Visa Cases',    'icon': Icons.flight_rounded,           'color': 0xFF0EA5E9},
+  {'name': 'Criminal Law',         'icon': Icons.gavel_rounded,           'color': 0xFFD84040},
+  {'name': 'Civil Litigation',     'icon': Icons.account_balance_rounded, 'color': 0xFF0EA5E9},
+  {'name': 'Family Law',           'icon': Icons.family_restroom_rounded, 'color': 0xFF1876D1},
+  {'name': 'Corporate Law',        'icon': Icons.business_rounded,        'color': 0xFF8B5CF6},
+  {'name': 'Consumer Complaints',  'icon': Icons.shopping_bag_rounded,    'color': 0xFF0D9488},
+  {'name': 'Property Disputes',    'icon': Icons.home_work_rounded,       'color': 0xFF1A9E6B},
+  {'name': 'Tax Law',              'icon': Icons.calculate_rounded,       'color': 0xFFB45309},
+  {'name': 'Immigration Law',      'icon': Icons.flight_rounded,          'color': 0xFF0EA5E9},
 ];
 
-class ClientHomeScreen extends ConsumerWidget {
+class ClientHomeScreen extends ConsumerStatefulWidget {
   const ClientHomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ClientHomeScreen> createState() => _ClientHomeScreenState();
+}
+
+class _ClientHomeScreenState extends ConsumerState<ClientHomeScreen> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Always refetch so a newly registered/approved lawyer appears
+      // without requiring the client to fully restart the app.
+      ref.read(lawyerProvider.notifier).loadApprovedLawyers();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final user = ref.watch(authProvider).user;
-    final lawyerState = ref.watch(lawyerProvider);
-    final allLawyers = lawyerState.all;
-    final topLawyers = allLawyers.take(5).toList();
-    final topRated   = allLawyers.take(3).toList();
 
     return Scaffold(
       backgroundColor: AppColors.background,
       body: CustomScrollView(
         slivers: [
-          // App bar
           SliverAppBar(
             expandedHeight: 160,
             floating: false,
@@ -48,24 +58,13 @@ class ClientHomeScreen extends ConsumerWidget {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Row(children: [
                     Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('${Helpers.greeting()},', style: AppTextStyles.bodyMedium.copyWith(color: AppColors.navyChip)),
-                      Text(user?.name.split(' ').first ?? 'User',
-                          style: AppTextStyles.heading2.copyWith(color: AppColors.white)),
+                      Text('${Helpers.greeting()},',
+                          style: AppTextStyles.bodyMedium.copyWith(color: AppColors.navyChip)),
+                      Text(user?.name ?? 'User',
+                          style: AppTextStyles.heading2.copyWith(color: AppColors.white),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis),
                     ])),
-                    Stack(children: [
-                      const CircleAvatar(
-                        radius: 22, backgroundColor: AppColors.navyButton,
-                        child: Icon(Icons.person_rounded, color: AppColors.navyChip, size: 24),
-                      ),
-                      Positioned(top: 0, right: 0,
-                          child: Container(
-                            width: 10, height: 10,
-                            decoration: const BoxDecoration(
-                              color: AppColors.gold, shape: BoxShape.circle,
-                              border: Border.fromBorderSide(BorderSide(color: AppColors.navyPrimary, width: 1.5)),
-                            ),
-                          )),
-                    ]),
                   ]),
                 ]),
               ),
@@ -77,7 +76,9 @@ class ClientHomeScreen extends ConsumerWidget {
                 decoration: BoxDecoration(
                   color: AppColors.white,
                   borderRadius: BorderRadius.circular(12),
-                  boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.08), blurRadius: 8, offset: const Offset(0, 2))],
+                  boxShadow: [BoxShadow(
+                      color: Colors.black.withOpacity(0.08),
+                      blurRadius: 8, offset: const Offset(0, 2))],
                 ),
                 child: TextField(
                   onTap: () => context.push(RouteNames.lawyerList),
@@ -103,15 +104,17 @@ class ClientHomeScreen extends ConsumerWidget {
               padding: const EdgeInsets.all(20),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
 
-                // Categories
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                   Text('Top Services', style: AppTextStyles.heading3),
-                  TextButton(onPressed: () => context.push(RouteNames.clientServices),
-                      child: Text('See All', style: AppTextStyles.goldAccent)),
+                  TextButton(
+                    onPressed: () => context.push(RouteNames.clientServices),
+                    child: Text('See All', style: AppTextStyles.goldAccent),
+                  ),
                 ]),
                 const SizedBox(height: 12),
+
                 SizedBox(
-                  height: 88,
+                  height: 110,
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     itemCount: _categories.length,
@@ -131,44 +134,19 @@ class ClientHomeScreen extends ConsumerWidget {
                                 color: Color(cat['color'] as int), size: 26),
                           ),
                           const SizedBox(height: 6),
-                          SizedBox(width: 64, child: Text(cat['name'] as String,
-                              textAlign: TextAlign.center,
-                              style: AppTextStyles.caption.copyWith(color: AppColors.slate900),
-                              maxLines: 2)),
+                          SizedBox(
+                            width: 64,
+                            child: Text(cat['name'] as String,
+                                textAlign: TextAlign.center,
+                                style: AppTextStyles.caption.copyWith(color: AppColors.slate900),
+                                maxLines: 2),
+                          ),
                         ]),
                       );
                     },
                   ),
                 ),
-                const SizedBox(height: 24),
-
-                // Featured Lawyers
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  Text('Featured Lawyers', style: AppTextStyles.heading3),
-                  TextButton(onPressed: () => context.push(RouteNames.lawyerList),
-                      child: Text('See All', style: AppTextStyles.goldAccent)),
-                ]),
-                const SizedBox(height: 12),
-                topLawyers.isEmpty
-                    ? const SizedBox(
-                  height: 210,
-                  child: Center(child: Text('No lawyers available')),
-                )
-                    : SizedBox(
-                  height: 210,
-                  child: ListView.builder(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: topLawyers.length,
-                    itemBuilder: (_, i) => LawyerCard(lawyer: topLawyers[i], horizontal: true),
-                  ),
-                ),
-                const SizedBox(height: 24),
-
-                // Top Rated
-                Text('Top Rated Near You', style: AppTextStyles.heading3),
-                const SizedBox(height: 12),
-                ...topRated.map((l) => LawyerCard(lawyer: l)),
-                const SizedBox(height: 20),
+                const SizedBox(height: 8),
               ]),
             ),
           ),

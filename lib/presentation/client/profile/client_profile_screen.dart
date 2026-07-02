@@ -10,6 +10,14 @@ import '../../../providers/auth_provider.dart';
 class ClientProfileScreen extends ConsumerWidget {
   const ClientProfileScreen({super.key});
 
+  Color _kycStatusColor(String? status) {
+    switch (status?.toUpperCase()) {
+      case 'APPROVED': return AppColors.success;
+      case 'REJECTED': return AppColors.danger;
+      default:          return AppColors.warning;
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final user = ref.watch(authProvider).user;
@@ -34,10 +42,21 @@ class ClientProfileScreen extends ConsumerWidget {
                 CircleAvatar(
                   radius: 44,
                   backgroundColor: AppColors.navyButton,
-                  child: Text(
+                  backgroundImage: (user?.profilePhoto != null &&
+                      user!.profilePhoto!.isNotEmpty)
+                      ? NetworkImage(user.profilePhoto!)
+                      : null,
+                  onBackgroundImageError: (user?.profilePhoto != null &&
+                      user!.profilePhoto!.isNotEmpty)
+                      ? (_, __) {}
+                      : null,
+                  child: (user?.profilePhoto == null ||
+                      user!.profilePhoto!.isEmpty)
+                      ? Text(
                       user != null ? Helpers.initials(user.name) : 'U',
                       style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700,
-                          color: AppColors.gold, fontFamily: 'Poppins')),
+                          color: AppColors.gold, fontFamily: 'Poppins'))
+                      : null,
                 ),
                 Positioned(right: 0, bottom: 0,
                     child: Container(
@@ -79,8 +98,11 @@ class ClientProfileScreen extends ConsumerWidget {
                 trailing: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
-                        color: AppColors.warningLight, borderRadius: BorderRadius.circular(20)),
-                    child: Text('Pending', style: AppTextStyles.caption.copyWith(color: AppColors.warning))),
+                        color: _kycStatusColor(user?.verificationStatus).withOpacity(0.15),
+                        borderRadius: BorderRadius.circular(20)),
+                    child: Text(user?.verificationStatus ?? 'Pending',
+                        style: AppTextStyles.caption.copyWith(
+                            color: _kycStatusColor(user?.verificationStatus)))),
                 onTap: () {}),
             _MenuItem(icon: Icons.notifications_rounded, label: 'Notifications', onTap: () {}),
             _MenuItem(icon: Icons.lock_rounded, label: 'Change Password', onTap: () {}),

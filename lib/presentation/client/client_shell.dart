@@ -1,43 +1,67 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
-import '../../core/theme/app_colors.dart';
-import '../../core/constants/route_names.dart';
 
-class ClientShell extends StatelessWidget {
-  final Widget child;
-  const ClientShell({super.key, required this.child});
+class ClientShell extends StatefulWidget {
+  final StatefulNavigationShell navigationShell;
+  const ClientShell({super.key, required this.navigationShell});
 
-  int _index(BuildContext context) {
-    final loc = GoRouterState.of(context).matchedLocation;
-    if (loc.startsWith(RouteNames.clientServices)) return 1;
-    if (loc.startsWith(RouteNames.clientChats))    return 2;
-    if (loc.startsWith(RouteNames.clientProfile))  return 3;
-    return 0;
+  @override
+  State<ClientShell> createState() => _ClientShellState();
+}
+
+class _ClientShellState extends State<ClientShell> {
+  DateTime? _lastBackPress;
+
+  Future<void> _handleBack(BuildContext context) async {
+    // Not on Home -> go to Home tab first.
+    if (widget.navigationShell.currentIndex != 0) {
+      widget.navigationShell.goBranch(0);
+      return;
+    }
+
+    // Already on Home -> require a second press within 2s to exit.
+    final now = DateTime.now();
+    if (_lastBackPress == null ||
+        now.difference(_lastBackPress!) > const Duration(seconds: 2)) {
+      _lastBackPress = now;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Press back again to exit'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      return;
+    }
+
+    SystemNavigator.pop();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: child,
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _index(context),
-        type: BottomNavigationBarType.fixed,
-        selectedItemColor: AppColors.navyPrimary,
-        unselectedItemColor: AppColors.slate500,
-        onTap: (i) {
-          switch (i) {
-            case 0: context.go(RouteNames.clientHome);     break;
-            case 1: context.go(RouteNames.clientServices); break;
-            case 2: context.go(RouteNames.clientChats);    break;
-            case 3: context.go(RouteNames.clientProfile);  break;
-          }
-        },
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.home_rounded),         label: 'Home'),
-          BottomNavigationBarItem(icon: Icon(Icons.grid_view_rounded),    label: 'Services'),
-          BottomNavigationBarItem(icon: Icon(Icons.chat_bubble_rounded),  label: 'Chats'),
-          BottomNavigationBarItem(icon: Icon(Icons.person_rounded),       label: 'Profile'),
-        ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _handleBack(context);
+      },
+      child: Scaffold(
+        body: widget.navigationShell,
+        bottomNavigationBar: BottomNavigationBar(
+          currentIndex: widget.navigationShell.currentIndex,
+          onTap: (i) => widget.navigationShell.goBranch(
+            i,
+            initialLocation: i == widget.navigationShell.currentIndex,
+          ),
+          items: const [
+            BottomNavigationBarItem(icon: Icon(Icons.home_rounded),         label: 'Home'),
+            BottomNavigationBarItem(icon: Icon(Icons.grid_view_rounded),    label: 'Services'),
+            BottomNavigationBarItem(icon: Icon(Icons.chat_bubble_rounded),  label: 'Chats'),
+            BottomNavigationBarItem(icon: Icon(Icons.person_rounded),       label: 'Profile'),
+          ],
+        ),
       ),
     );
   }

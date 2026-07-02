@@ -5,32 +5,34 @@ import '../../core/utils/enums.dart';
 class LawyerRepository {
   // ── Fetch lists ──────────────────────────────────────────────────────────
 
-  /// GET /lawyer/list — All approved lawyers for client home/services screens.
   Future<List<LawyerModel>> getApprovedLawyers() async {
     final list = await ApiClient.getApprovedLawyers();
-    return list.map((json) => _fromJson(json as Map<String, dynamic>)).toList();
-  }
-
-  /// GET /lawyer/pending — Pending lawyers for admin verification screen.
-  Future<List<LawyerModel>> getPendingLawyers() async {
-    final list = await ApiClient.getPendingLawyers();
+    print('✅ /lawyer/list returned ${list.length} lawyers');
+    for (final item in list) {
+      final j = item as Map<String, dynamic>;
+      print('  → name=${j['fullName']} | practiceAreas=${j['practiceAreas']} | status=${j['verificationStatus']}');
+    }
     return list.map((json) => _fromJson(json as Map<String, dynamic>)).toList();
   }
 
   // ── Single lawyer ────────────────────────────────────────────────────────
 
-  /// GET /lawyer/{firebaseUid}
   Future<LawyerModel> getLawyerById(String firebaseUid) async {
     final json = await ApiClient.getLawyerById(firebaseUid);
-    // Response has { basicDetails: {...}, professionalDetails: {...} }
+    print('🟡 RAW getLawyerById response: $json');
     final basic = json['basicDetails'] as Map<String, dynamic>? ?? json;
     final prof  = json['professionalDetails'] as Map<String, dynamic>? ?? {};
-    return _fromMergedJson({...basic, ...prof});
+    // The 'firebaseUid' key may not actually exist inside basicDetails on
+    // every deployment of this endpoint. If it's missing, _fromMergedJson's
+    // id falls back to '' — which never equals the real lawyerId used to
+    // navigate here, and that mismatch caused an infinite rebuild loop in
+    // booking_screen.dart (selectedLawyer.id != lawyerId forever).
+    // Force-feed the firebaseUid we already know is correct so id is never empty.
+    return _fromMergedJson({...basic, ...prof, 'firebaseUid': firebaseUid});
   }
 
   // ── Availability / slots ─────────────────────────────────────────────────
 
-  /// GET /lawyer/available-slots/{uid}?date=YYYY-MM-DD
   Future<List<String>> getAvailableSlots(
       {required String firebaseUid, required String date}) async {
     final res = await ApiClient.getAvailableSlots(
@@ -40,23 +42,11 @@ class LawyerRepository {
     return [];
   }
 
-  // ── Admin actions ────────────────────────────────────────────────────────
-
-  Future<void> approveLawyer(String firebaseUid) =>
-      ApiClient.approveLawyer(firebaseUid);
-
-  Future<void> rejectLawyer(
-      {required String firebaseUid, required String reason}) =>
-      ApiClient.rejectLawyer(firebaseUid: firebaseUid, reason: reason);
-
   // ── S3 document upload ───────────────────────────────────────────────────
 
-  /// 1. Get pre-signed URL from backend
-  /// 2. PUT file bytes directly to S3
-  /// Returns the permanent fileUrl to store in DynamoDB.
   Future<String> uploadDocument({
     required String fileName,
-    required List<int> fileBytes,
+    required String filePath,
     required String contentType,
     String folder = 'lawyer-documents',
   }) async {
@@ -66,7 +56,7 @@ class LawyerRepository {
     final fileUrl   = res['fileUrl'] as String;
     await ApiClient.uploadToS3(
         presignedUrl: uploadUrl,
-        fileBytes: fileBytes,
+        filePath: filePath,
         contentType: contentType);
     return fileUrl;
   }
@@ -81,7 +71,7 @@ class LawyerRepository {
     required String experience,
     required List<String> languages,
     required List<String> practiceAreas,
-    required String availability,
+    required Map<String, dynamic> availability,
   }) =>
       ApiClient.submitProfessionalDetails(
         firebaseUid: firebaseUid,
@@ -96,16 +86,70 @@ class LawyerRepository {
 
   // ── JSON → LawyerModel ───────────────────────────────────────────────────
 
-  LawyerModel _fromJson(Map<String, dynamic> json) => _fromMergedJson(json);
+  LawyerModel _fromJson(Map<String, dynamic> json) {
+    // /lawyer/list returns nested structure — flatten exactly like getLawyerById does
+    final basic = json['basicDetails'] as Map<String, dynamic>? ?? json;
+    final prof  = json['professionalDetails'] as Map<String, dynamic>? ?? {};
+    final uid   = json['firebaseUid'] as String?
+        ?? basic['firebaseUid'] as String?
+        ?? basic['id'] as String?
+        ?? '';
+    return _fromMergedJson({...basic, ...prof, 'firebaseUid': uid});
+  }
 
   LawyerModel _fromMergedJson(Map<String, dynamic> j) {
-    // Parse case types / practice areas (API sends "practiceAreas")
     List<String> asList(dynamic v) {
       if (v == null) return [];
       if (v is List) return v.cast<String>();
       if (v is String) return [v];
       return [];
     }
+
+    // ── Parse availability ────────────────────────────────────────────────
+    // API returns: { sunday: { available: true, startTime: "10:00 AM", endTime: "06:00 PM" }, ... }
+    final availRaw = j['availability'];
+
+    List<String> workingDays = [];
+    List<TimeSlot> timeSlots = [];
+
+    // Day order for display
+    const dayOrder = [
+      'monday', 'tuesday', 'wednesday', 'thursday',
+      'friday', 'saturday', 'sunday'
+    ];
+
+    if (availRaw is Map) {
+      // Extract working days where available == true
+      workingDays = dayOrder
+          .where((day) {
+        final dayData = availRaw[day];
+        if (dayData is Map) {
+          return dayData['available'] == true;
+        }
+        return false;
+      })
+          .map((day) =>
+      day[0].toUpperCase() + day.substring(1)) // capitalize
+          .toList();
+
+      // Extract time slot from the first available day
+      for (final day in dayOrder) {
+        final dayData = availRaw[day];
+        if (dayData is Map && dayData['available'] == true) {
+          final start = dayData['startTime'] as String?;
+          final end   = dayData['endTime']   as String?;
+          if (start != null && end != null) {
+            timeSlots = [TimeSlot(startTime: start, endTime: end)];
+          }
+          break;
+        }
+      }
+    }
+
+    // ── Parse fee ─────────────────────────────────────────────────────────
+    final fee = (j['consultationFee'] as num?)?.toDouble()
+        ?? (j['fee'] as num?)?.toDouble()
+        ?? 0.0;
 
     return LawyerModel(
       id: j['firebaseUid'] as String? ?? j['id'] as String? ?? '',
@@ -122,6 +166,9 @@ class LawyerRepository {
       barCertUrl: j['certificateUrl'] as String?,
       caseTypes: asList(j['practiceAreas']),
       languages: asList(j['languages']),
+      workingDays: workingDays,    // ✅ Fixed
+      timeSlots: timeSlots,        // ✅ Fixed
+      consultationFee: fee,
       yearsOfExperience: _parseExp(j['experience']),
       status: _parseStatus(j['verificationStatus']),
       rating: (j['rating'] as num?)?.toDouble() ?? 0.0,
